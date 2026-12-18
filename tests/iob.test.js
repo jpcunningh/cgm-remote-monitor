@@ -1,6 +1,6 @@
 'use strict';
 
-const _ = require('lodash');
+const deepMerge = require('../lib/utils/deepMerge');
 const should = require('should');
 const helper = require('./inithelper')();
 
@@ -8,9 +8,25 @@ describe('IOB', function() {
 
   let ctx = helper.ctx;
 
-  ctx.settings = require('../lib/settings')();
-
   var iob = require('../lib/plugins/iob')(ctx);
+
+  it('only appends reported OpenAPS activity when opted in, including zero', function () {
+    let value;
+    const iobData = {display: 1, source: 'OpenAPS', activity: 0.0136};
+    const sbx = {properties: {iob: iobData}, roundInsulinForDisplayFormat: n => n,
+      pluginBase: {updatePillText (plugin, options) { value = options.value; }}};
+    iob.updateVisualisation(sbx);
+    value.should.equal('1U');
+    sbx.extendedSettings = {showActivity: true};
+    iob.updateVisualisation(sbx);
+    value.should.equal('1U Activity 0.0136 U/min');
+    iobData.activity = 0;
+    iob.updateVisualisation(sbx);
+    value.should.equal('1U Activity 0 U/min');
+    delete iobData.source;
+    iob.updateVisualisation(sbx);
+    value.should.equal('1U');
+  });
 
   it('should handle virtAsst requests', function (done) {
 
@@ -175,7 +191,7 @@ describe('IOB', function() {
     });
 
     it('should fall back to treatments if openaps devicestatus is present but too stale', function() {
-      var devicestatus = [_.merge(OPENAPS_DEVICESTATUS, { mills: time - iob.RECENCY_THRESHOLD - 1, openaps: {iob: {timestamp: time - iob.RECENCY_THRESHOLD - 1} } })];
+      var devicestatus = [deepMerge(OPENAPS_DEVICESTATUS, { mills: time - iob.RECENCY_THRESHOLD - 1, openaps: {iob: {timestamp: time - iob.RECENCY_THRESHOLD - 1} } })];
       iob.calcTotal(treatments, devicestatus, profile, time).should.containEql({
         source: 'Care Portal',
         iob: treatmentIOB
@@ -183,7 +199,7 @@ describe('IOB', function() {
     });
 
     it('should return IOB data from openaps', function () {
-      var devicestatus = [_.merge(OPENAPS_DEVICESTATUS, { mills: time - 1, openaps: {iob: {timestamp: time - 1} } })];
+      var devicestatus = [deepMerge(OPENAPS_DEVICESTATUS, { mills: time - 1, openaps: {iob: {timestamp: time - 1} } })];
       iob.calcTotal(treatments, devicestatus, profile, time).should.containEql({
         iob: 0.047,
         basaliob: -0.298,
@@ -194,7 +210,7 @@ describe('IOB', function() {
     });
 
     it('should not blow up with null IOB data from openaps', function () {
-      var devicestatus = [_.merge(OPENAPS_DEVICESTATUS, { mills: time - 1, openaps: {iob: null } })];
+      var devicestatus = [deepMerge(OPENAPS_DEVICESTATUS, { mills: time - 1, openaps: {iob: null } })];
       iob.calcTotal(treatments, devicestatus, profile, time).should.containEql({
         source: 'Care Portal',
         display: '3.00'
@@ -202,7 +218,7 @@ describe('IOB', function() {
     });
 
     it('should return IOB data from openaps post AMA (an array)', function () {
-      var devicestatus = [_.merge(OPENAPS_DEVICESTATUS, { mills: time - 1, openaps: {iob: [{
+      var devicestatus = [deepMerge(OPENAPS_DEVICESTATUS, { mills: time - 1, openaps: {iob: [{
         iob: 0.047,
         basaliob: -0.298,
         activity: 0.0147,
@@ -228,7 +244,7 @@ describe('IOB', function() {
         }
       };
 
-      var devicestatus = [_.merge(LOOP_DEVICESTATUS, { mills: time - 1, loop: {iob: {timestamp: time - 1} } })];
+      var devicestatus = [deepMerge(LOOP_DEVICESTATUS, { mills: time - 1, loop: {iob: {timestamp: time - 1} } })];
       iob.calcTotal(treatments, devicestatus, profile, time).should.containEql({
         iob: 0.75,
         source: 'Loop',
@@ -238,9 +254,9 @@ describe('IOB', function() {
 
     it('should return IOB data from openaps from multiple devices', function () {
       var devicestatus = [
-        _.merge(OPENAPS_DEVICESTATUS, { mills: time - 1000, openaps: {iob: {timestamp: time - 1000} } })
-        , _.merge(OPENAPS_DEVICESTATUS, { mills: time - 1, openaps: {iob: {timestamp: time - 1} } })
-        , _.merge(OPENAPS_DEVICESTATUS, { mills: time - 20000, openaps: {iob: {timestamp: time - 20000} } })
+        deepMerge(OPENAPS_DEVICESTATUS, { mills: time - 1000, openaps: {iob: {timestamp: time - 1000} } })
+        , deepMerge(OPENAPS_DEVICESTATUS, { mills: time - 1, openaps: {iob: {timestamp: time - 1} } })
+        , deepMerge(OPENAPS_DEVICESTATUS, { mills: time - 20000, openaps: {iob: {timestamp: time - 20000} } })
       ];
       iob.calcTotal(treatments, devicestatus, profile, time).should.containEql({
         iob: 0.047,
@@ -249,6 +265,79 @@ describe('IOB', function() {
         source: 'OpenAPS',
         device: 'openaps://pi1'
       });
+    });
+
+    describe('an IOB without its own timestamp (BF-206)', function () {
+      // Fresh documents per call: deepMerge writes into its target, so the
+      // shared fixtures above carry timestamps from earlier tests.
+      function openaps (fields, iobFields) {
+        return Object.assign({ device: 'openaps://pi1'
+          , openaps: { iob: Object.assign({ iob: 0.047, basaliob: -0.298, activity: 0.0147 }, iobFields) } }, fields);
+      }
+      function loop (fields, iobFields) {
+        return Object.assign({ device: 'loop://iPhone', loop: { iob: Object.assign({ iob: 0.75 }, iobFields) } }, fields);
+      }
+
+      it('takes the device status time, not now', function () {
+        iob.fromDeviceStatus(openaps({ mills: time - 600000 })).mills.should.equal(time - 600000);
+        iob.fromDeviceStatus(loop({ created_at: new Date(time - 600000).toISOString() })).mills.should.equal(time - 600000);
+        iob.fromDeviceStatus(loop({ mills: time - 600000 }, { timestamp: 'not a time' })).mills.should.equal(time - 600000);
+      });
+
+      it('does not win over a newer timestamped OpenAPS IOB', function () {
+        var devicestatus = [
+          openaps({ mills: time - 20 * 60000 }, { iob: 9 })
+          , openaps({ mills: time - 60000 }, { timestamp: time - 60000 })
+        ];
+        iob.calcTotal(treatments, devicestatus, profile, time).should.containEql({
+          iob: 0.047,
+          source: 'OpenAPS'
+        });
+      });
+
+      it('does not win over a newer timestamped Loop IOB', function () {
+        var devicestatus = [
+          loop({ mills: time - 20 * 60000 }, { iob: 9 })
+          , loop({ mills: time - 60000 }, { timestamp: time - 60000 })
+        ];
+        iob.calcTotal(treatments, devicestatus, profile, time).should.containEql({
+          iob: 0.75,
+          source: 'Loop'
+        });
+      });
+    });
+
+    it('keeps a pump total of zero even when bolus IOB is present', function () {
+      const status = { mills: time, pump: { iob: { iob: 0, bolusiob: 0.87 } } };
+      iob.calcTotal([], [status], profile, time).should.containEql({ iob: 0, display: '0' });
+      for (const missing of [null, undefined, '']) {
+        status.pump.iob.iob = missing;
+        iob.calcTotal([], [status], profile, time).iob.should.equal(0.87);
+      }
+    });
+
+    it('does not display a missing Loop IOB as zero', function () {
+      const status = { mills: time, loop: { iob: { iob: null } } };
+      for (const missing of [null, undefined, '', '  ', false, 'unknown']) {
+        status.loop.iob.iob = missing;
+        iob.calcTotal([], [status], profile, time).should.eql({});
+      }
+      status.loop.iob.iob = '0';
+      iob.calcTotal([], [status], profile, time).iob.should.equal(0);
+    });
+
+    it('checks the IOB timestamp inside a fresh status before preferring Loop', function () {
+      const fresh = { mills: time, openaps: { iob: { iob: 0.8 } } };
+      const loop = { mills: time, loop: { iob: { iob: 0, timestamp: time - iob.RECENCY_THRESHOLD } } };
+      const statuses = [fresh, loop];
+      const read = () => iob.calcTotal([], statuses, profile, time);
+      read().should.containEql({ iob: 0, source: 'Loop' });
+      loop.loop.iob.timestamp--;
+      read().should.containEql({ iob: 0.8, source: 'OpenAPS' });
+      loop.loop.iob.timestamp = time + 5 * 60000 + 1;
+      read().source.should.equal('OpenAPS');
+      loop.loop.iob.timestamp = time;
+      read().source.should.equal('Loop');
     });
 
     it('should return IOB data from MiniMed Connect', function () {
